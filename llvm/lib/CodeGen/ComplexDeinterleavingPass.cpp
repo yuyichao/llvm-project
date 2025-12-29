@@ -264,6 +264,7 @@ public:
     CompositeNode *UncommonNode;
     CompositeNode *CommonNode{nullptr};
     ComplexDeinterleavingRotation Rotation;
+    bool AllowContract;
     /// Whether the sign of a zero is insignificant for the additions of this
     /// level.
     bool NoSignedZeros;
@@ -666,6 +667,8 @@ ComplexDeinterleavingGraph::identifyPartialMul(Instruction *Real,
                     << *Real << " / " << (ImagPositive ? " + " : " - ") << *Imag
                     << "\n");
 
+  bool AllowContract = true;
+
   auto GetProduct = [](Value *V1, Value *V2, bool IsPositive) -> Product {
     if (isNeg(V1)) {
       V1 = getNegOperand(V1);
@@ -751,9 +754,7 @@ ComplexDeinterleavingGraph::identifyPartialMul(Instruction *Real,
     }
 
     if (isa<FPMathOperator>(I) && !I->getFastMathFlags().allowContract()) {
-      LLVM_DEBUG(
-          dbgs() << "  - Contract is missing from the FastMath flags.\n");
-      return false;
+      AllowContract = false;
     }
 
     bool IsSub;
@@ -834,7 +835,7 @@ ComplexDeinterleavingGraph::identifyPartialMul(Instruction *Real,
       NewCN->Rotation = PN->Rotation;
       NewCN->addOperand(PN->CommonNode);
       NewCN->addOperand(PN->UncommonNode);
-      if (CN) {
+      if (CN && PN->AllowContract) {
         if (Negated && PN->NoSignedZeros) {
           // Accumulate the negated products to the negation of the value, and
           // the result is the negation of the value of this level, except for
@@ -851,7 +852,17 @@ ComplexDeinterleavingGraph::identifyPartialMul(Instruction *Real,
         FMF.setNoSignedZeros();
         NewCN->Flags = FMF;
       }
-      CN = submitCompositeNode(NewCN);
+      submitCompositeNode(NewCN);
+      if (CN && !PN->AllowContract) {
+        auto AddNode = prepareCompositeNode(
+            ComplexDeinterleavingOperation::Symmetric, nullptr, nullptr);
+        AddNode->Opcode = Negated ? Instruction::FSub : Instruction::FAdd;
+        Negated = false;
+        AddNode->addOperand(NewCN);
+        AddNode->addOperand(CN);
+        NewCN = submitCompositeNode(AddNode);
+      }
+      CN = NewCN;
     }
     if (Negated) {
       return negCompositeNode(CN);
@@ -889,6 +900,7 @@ ComplexDeinterleavingGraph::identifyPartialMul(Instruction *Real,
                           auto &&cb) -> CompositeNode * {
     PartialMulNode NewPN{};
     NewPN.Prev = PN;
+    NewPN.AllowContract = AllowContract;
     NewPN.NoSignedZeros = NoSignedZeros;
     if (RealMul.IsPositive) {
       NewPN.Rotation =
