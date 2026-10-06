@@ -12,9 +12,11 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/AsmParser/Parser.h"
 #include "llvm/BinaryFormat/Magic.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/Endian.h"
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/TargetParser/Triple.h"
 #include "gtest/gtest.h"
@@ -150,6 +152,55 @@ TEST_F(SPIRVAPITest, checkTranslateUnknownExtensionByArg) {
   EXPECT_FALSE(Status);
   EXPECT_TRUE(Result.empty());
   EXPECT_EQ(Error, "Unknown SPIR-V extension: SPV_XYZ_my_unknown_extension");
+}
+
+// Returns the Scope operand of every OpAtomicIAdd in a SPIR-V binary, in order.
+static std::vector<uint32_t> getAtomicIAddScopes(StringRef Binary) {
+  constexpr uint32_t OpConstant = 43, OpAtomicIAdd = 234;
+  size_t NumWords = Binary.size() / 4;
+  auto Word = [&](size_t I) {
+    return support::endian::read32le(Binary.data() + 4 * I);
+  };
+  DenseMap<uint32_t, uint32_t> Constants;
+  std::vector<uint32_t> Scopes;
+  // Skip the 5-word header.
+  for (size_t I = 5; I < NumWords;) {
+    uint32_t Opcode = Word(I) & 0xffff, WordCount = Word(I) >> 16;
+    if (WordCount == 0 || I + WordCount > NumWords)
+      return {};
+    // OpConstant <type> <result> <value>
+    if (Opcode == OpConstant && WordCount == 4)
+      Constants[Word(I + 2)] = Word(I + 3);
+    // OpAtomicIAdd <type> <result> <pointer> <scope> <semantics> <value>
+    if (Opcode == OpAtomicIAdd)
+      Scopes.push_back(Constants.lookup(Word(I + 4)));
+    I += WordCount;
+  }
+  return Scopes;
+}
+
+// SyncScope IDs are per LLVMContext and depend on the order in which scopes are
+// registered. Translating modules from contexts that registered the same scopes
+// in a different order must still produce the right Scope operands.
+TEST_F(SPIRVAPITest, checkSyncScopesAcrossContexts) {
+  constexpr uint32_t Device = 1, Workgroup = 2, Subgroup = 3;
+  auto Translate = [&](ArrayRef<StringRef> Scopes) {
+    std::string Assembly =
+        "define spir_kernel void @k(ptr addrspace(1) %p) {\n";
+    for (StringRef Scope : Scopes)
+      Assembly += ("  atomicrmw add ptr addrspace(1) %p, i32 1 syncscope(\"" +
+                   Scope + "\") monotonic\n")
+                      .str();
+    Assembly += "  ret void\n}\n";
+    std::string Result, Error;
+    EXPECT_TRUE(toSpirv(Assembly, Result, Error, {}, CodeGenOptLevel::None,
+                        Triple("spirv64-unknown-unknown")));
+    return getAtomicIAddScopes(Result);
+  };
+  EXPECT_THAT(Translate({"device", "workgroup", "subgroup"}),
+              testing::ElementsAre(Device, Workgroup, Subgroup));
+  EXPECT_THAT(Translate({"subgroup", "workgroup", "device"}),
+              testing::ElementsAre(Subgroup, Workgroup, Device));
 }
 
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
