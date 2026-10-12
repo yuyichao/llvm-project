@@ -2836,25 +2836,23 @@ static void handleMIFlagDecoration(
     if (FPFastMathDefaultInfoVec.empty())
       return;
 
-    // There are three types of instructions that can use fast math flags:
-    // 1. Arithmetic instructions (FAdd, FMul, FSub, FDiv, FRem, etc.)
-    // 2. Relational instructions (FCmp, FOrd, FUnord, etc.)
-    // 3. Extended instructions (ExtInst)
-    // For arithmetic instructions, the floating point type can be in the
-    // result type or in the operands, but they all must be the same.
-    // For the relational and logical instructions, the floating point type
-    // can only be in the operands 1 and 2, not the result type. Also, the
-    // operands must have the same type. For the extended instructions, the
-    // floating point type can be in the result type or in the operands. It's
-    // unclear if the operands and the result type must be the same. Let's
-    // assume they must be. Therefore, for 1. and 2., we can check the first
-    // operand type, and for 3. we can check the result type.
-    assert(I.getNumOperands() >= 3 && "Expected at least 3 operands");
-    Register ResReg = I.getOpcode() == SPIRV::OpExtInst
-                          ? I.getOperand(1).getReg()
-                          : I.getOperand(2).getReg();
-    SPIRVTypeInst ResType = GR->getSPIRVTypeForVReg(ResReg, I.getMF());
-    const Type *Ty = GR->getTypeForSPIRVType(ResType);
+    // Arithmetic and relational instructions have operands of a single
+    // floating point type, so use the type of the first one. For extended
+    // instructions and function calls, use the result type. Registers created
+    // after instruction selection (e.g. by MachineCSE) are not in the global
+    // registry, so fall back to the result type of the operand's definition.
+    const MachineRegisterInfo &MRI = I.getMF()->getRegInfo();
+    SPIRVTypeInst FPType = nullptr;
+    if (I.getOpcode() == SPIRV::OpExtInst ||
+        I.getOpcode() == SPIRV::OpFunctionCall) {
+      FPType = MRI.getVRegDef(I.getOperand(1).getReg());
+    } else {
+      Register OpReg = I.getOperand(2).getReg();
+      FPType = GR->getSPIRVTypeForVReg(OpReg, I.getMF());
+      if (!FPType)
+        FPType = MRI.getVRegDef(MRI.getVRegDef(OpReg)->getOperand(1).getReg());
+    }
+    const Type *Ty = GR->getTypeForSPIRVType(FPType);
     Ty = Ty->isVectorTy() ? cast<VectorType>(Ty)->getElementType() : Ty;
 
     // Match instruction type with the FPFastMathDefaultInfoVec.
