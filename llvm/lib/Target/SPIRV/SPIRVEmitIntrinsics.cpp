@@ -4000,46 +4000,70 @@ void SPIRVEmitIntrinsics::preprocessBoolVectorBitcasts(Function &F) {
     IRBuilder<> B(BC);
     Value *Src = BC->getOperand(0);
     unsigned BoolVecN = BoolVecTy->getNumElements();
-    // Use iN as the scalar intermediate type for the bool vector side.
-    Type *IntTy = B.getIntNTy(BoolVecN);
+    // Go through integers as wide as the elements of the other side, i.e. iN
+    // for a scalar, so that a wide vector does not need an integer wider than
+    // SPIR-V supports.
+    Type *OtherTy = SrcIsBoolVec ? BC->getDestTy() : Src->getType();
+    unsigned NumElts = 1;
+    if (auto *VTy = dyn_cast<FixedVectorType>(OtherTy))
+      NumElts = VTy->getNumElements();
+    unsigned EltBits = OtherTy->getScalarSizeInBits();
+    Type *EltTy = B.getIntNTy(EltBits);
+    Type *IntTy = NumElts > 1 ? FixedVectorType::get(EltTy, NumElts) : EltTy;
 
-    // Convert source to scalar integer.
-    Value *IntVal;
-    if (SrcIsBoolVec) {
-      // Extract each bool, zext, shift, and OR.
-      IntVal = ConstantInt::get(IntTy, 0);
-      for (unsigned I = 0; I < BoolVecN; ++I) {
-        Value *Elem = B.CreateExtractElement(Src, B.getInt32(I));
-        Value *Ext = B.CreateZExt(Elem, IntTy);
-        if (I > 0)
-          Ext = B.CreateShl(Ext, ConstantInt::get(IntTy, I));
-        IntVal = B.CreateOr(IntVal, Ext);
-      }
-    } else {
-      // Source is a non-bool type. If it's already a scalar integer, use it
-      // directly, otherwise bitcast to iN first.
-      IntVal = Src;
-      if (!Src->getType()->isIntegerTy())
-        IntVal = B.CreateBitCast(Src, IntTy);
-    }
-
-    // Convert scalar integer to destination type.
     Value *Result;
     if (!SrcIsBoolVec) {
-      // Test each bit with AND + icmp.
-      Result = PoisonValue::get(BoolVecTy);
-      for (unsigned I = 0; I < BoolVecN; ++I) {
-        Value *Mask = ConstantInt::get(IntTy, APInt::getOneBitSet(BoolVecN, I));
-        Value *And = B.CreateAnd(IntVal, Mask);
-        Value *Cmp = B.CreateICmpNE(And, ConstantInt::get(IntTy, 0));
-        Result = B.CreateInsertElement(Result, Cmp, B.getInt32(I));
+      Value *IntVal = B.CreateBitCast(Src, IntTy);
+      // SPIR-V is little-endian: lane I is bit I % EltBits of element
+      // I / EltBits.
+      auto GetLane = [&](unsigned I) {
+        Value *Elt = IntVal;
+        if (NumElts > 1)
+          Elt = B.CreateExtractElement(IntVal, B.getInt32(I / EltBits));
+        Value *Mask =
+            ConstantInt::get(EltTy, APInt::getOneBitSet(EltBits, I % EltBits));
+        Value *And = B.CreateAnd(Elt, Mask);
+        return B.CreateICmpNE(And, ConstantInt::get(EltTy, 0));
+      };
+
+      // Compute single extracted lanes directly, as no later pass removes the
+      // unused ones. InstCombine turns a trunc of a vector element into such
+      // an extract from a bitcast to a wide bool vector.
+      for (User *U : make_early_inc_range(BC->users())) {
+        auto *EE = dyn_cast<ExtractElementInst>(U);
+        auto *Idx = EE ? dyn_cast<ConstantInt>(EE->getIndexOperand()) : nullptr;
+        if (!Idx || Idx->getValue().uge(BoolVecN))
+          continue;
+        B.SetInsertPoint(EE);
+        EE->replaceAllUsesWith(GetLane(Idx->getZExtValue()));
+        EE->eraseFromParent();
       }
+      if (BC->use_empty()) {
+        BC->eraseFromParent();
+        continue;
+      }
+
+      B.SetInsertPoint(BC);
+      Result = PoisonValue::get(BoolVecTy);
+      for (unsigned I = 0; I < BoolVecN; ++I)
+        Result = B.CreateInsertElement(Result, GetLane(I), B.getInt32(I));
     } else {
-      // Destination is a non-bool type. If it's a scalar integer, use IntVal
-      // directly, otherwise bitcast from iN.
-      Result = IntVal;
-      if (!BC->getDestTy()->isIntegerTy())
-        Result = B.CreateBitCast(IntVal, BC->getDestTy());
+      // Build each integer element from its lanes: extract, zext, shift, OR.
+      Value *IntVal = PoisonValue::get(IntTy);
+      for (unsigned J = 0; J < NumElts; ++J) {
+        Value *Elt = ConstantInt::get(EltTy, 0);
+        for (unsigned Bit = 0; Bit < EltBits; ++Bit) {
+          Value *Lane =
+              B.CreateExtractElement(Src, B.getInt32(J * EltBits + Bit));
+          Value *Ext = B.CreateZExt(Lane, EltTy);
+          if (Bit > 0)
+            Ext = B.CreateShl(Ext, ConstantInt::get(EltTy, Bit));
+          Elt = B.CreateOr(Elt, Ext);
+        }
+        IntVal = NumElts > 1 ? B.CreateInsertElement(IntVal, Elt, B.getInt32(J))
+                             : Elt;
+      }
+      Result = B.CreateBitCast(IntVal, BC->getDestTy());
     }
 
     BC->replaceAllUsesWith(Result);
