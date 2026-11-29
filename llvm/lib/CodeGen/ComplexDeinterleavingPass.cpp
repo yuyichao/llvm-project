@@ -97,11 +97,12 @@ static bool isInterleavingMask(ArrayRef<int> Mask);
 
 /// Checks the given mask, and determines whether said mask is deinterleaving.
 ///
-/// To be deinterleaving, a mask must increment in steps of 2, and either start
-/// with 0 or 1.
+/// To be deinterleaving, a mask must increment in steps of 2, and start with
+/// \p Offset, which is 0 for the real part and 1 for the imaginary part.
 /// (e.g. an 8x vector deinterleaving mask would be either <0, 2, 4, 6> or
-/// <1, 3, 5, 7>).
-static bool isDeinterleavingMask(ArrayRef<int> Mask);
+/// <1, 3, 5, 7>). Undefined lanes are allowed but at least one lane must be
+/// defined.
+static bool isDeinterleavingMask(ArrayRef<int> Mask, int Offset);
 
 /// Returns true if the operation is a negation of V, and it works for both
 /// integers and floats.
@@ -586,16 +587,19 @@ static bool isInterleavingMask(ArrayRef<int> Mask) {
   return true;
 }
 
-static bool isDeinterleavingMask(ArrayRef<int> Mask) {
-  int Offset = Mask[0];
+static bool isDeinterleavingMask(ArrayRef<int> Mask, int Offset) {
   int NumElements = Mask.size();
+  bool HasDefinedLane = false;
 
-  for (int Idx = 1; Idx < NumElements; ++Idx) {
+  for (int Idx = 0; Idx < NumElements; ++Idx) {
+    if (Mask[Idx] == PoisonMaskElem)
+      continue;
     if (Mask[Idx] != (Idx * 2) + Offset)
       return false;
+    HasDefinedLane = true;
   }
 
-  return true;
+  return HasDefinedLane;
 }
 
 bool isNeg(Value *V) {
@@ -2117,13 +2121,9 @@ ComplexDeinterleavingGraph::identifyDeinterleave(ComplexValues &Vals) {
 
   ArrayRef<int> RealMask = RealShuffle->getShuffleMask();
   ArrayRef<int> ImagMask = ImagShuffle->getShuffleMask();
-  if (!isDeinterleavingMask(RealMask) || !isDeinterleavingMask(ImagMask)) {
+  if (!isDeinterleavingMask(RealMask, 0) ||
+      !isDeinterleavingMask(ImagMask, 1)) {
     LLVM_DEBUG(dbgs() << " - Masks are not deinterleaving.\n");
-    return nullptr;
-  }
-
-  if (RealMask[0] != 0 || ImagMask[0] != 1) {
-    LLVM_DEBUG(dbgs() << " - Masks do not have the correct initial value.\n");
     return nullptr;
   }
 
