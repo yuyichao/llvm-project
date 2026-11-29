@@ -1880,14 +1880,17 @@ void ComplexDeinterleavingGraph::identifyReductionNodes() {
           dbgs() << "Identified single reduction starting from instruction: "
                  << *Real << "/" << *ReductionInfo[Real].second << "\n");
 
-      // Reducing to a single vector is not supported, only permit reducing down
-      // to scalar values.
+      // The final reduction is replaced by an add reduction of the complex
+      // result, which is only valid if it is an add reduction. Reducing to a
+      // single vector is not supported, only permit reducing down to scalar
+      // values.
       // Doing this here will leave the prior node in the graph,
       // however with no uses the node will be unreachable by the replacement
       // process. That along with the usage outside the graph should prevent the
       // replacement process from kicking off at all for this graph.
       // TODO Add support for reducing to a single vector value
-      if (ReductionInfo[Real].second->getType()->isVectorTy())
+      if (!match(ReductionInfo[Real].second,
+                 m_Intrinsic<Intrinsic::vector_reduce_add>(m_Specific(Real))))
         continue;
 
       Processed[i] = true;
