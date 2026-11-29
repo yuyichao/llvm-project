@@ -130,3 +130,31 @@ entry:
   %interleaved.vec = shufflevector <4 x float> %4, <4 x float> %5, <8 x i32> <i32 0, i32 4, i32 1, i32 5, i32 2, i32 6, i32 3, i32 7>
   ret <8 x float> %interleaved.vec
 }
+
+; Expected to transform: undefined lanes in the deinterleaving masks.
+define <8 x float> @mul_undef_lanes(<8 x float> %a, <8 x float> %b) {
+; CHECK-LABEL: mul_undef_lanes:
+; CHECK:       // %bb.0: // %entry
+; CHECK-NEXT:    movi v4.2d, #0000000000000000
+; CHECK-NEXT:    movi v5.2d, #0000000000000000
+; CHECK-NEXT:    fcmla v5.4s, v0.4s, v2.4s, #0
+; CHECK-NEXT:    fcmla v4.4s, v1.4s, v3.4s, #0
+; CHECK-NEXT:    fcmla v5.4s, v0.4s, v2.4s, #90
+; CHECK-NEXT:    fcmla v4.4s, v1.4s, v3.4s, #90
+; CHECK-NEXT:    mov v0.16b, v5.16b
+; CHECK-NEXT:    mov v1.16b, v4.16b
+; CHECK-NEXT:    ret
+entry:
+  %a.real = shufflevector <8 x float> %a, <8 x float> poison, <4 x i32> <i32 poison, i32 2, i32 poison, i32 6>
+  %a.imag = shufflevector <8 x float> %a, <8 x float> poison, <4 x i32> <i32 1, i32 poison, i32 5, i32 poison>
+  %b.real = shufflevector <8 x float> %b, <8 x float> poison, <4 x i32> <i32 0, i32 2, i32 4, i32 poison>
+  %b.imag = shufflevector <8 x float> %b, <8 x float> poison, <4 x i32> <i32 poison, i32 3, i32 5, i32 7>
+  %0 = fmul fast <4 x float> %a.real, %b.real
+  %1 = fmul fast <4 x float> %a.imag, %b.imag
+  %2 = fmul fast <4 x float> %a.real, %b.imag
+  %3 = fmul fast <4 x float> %a.imag, %b.real
+  %4 = fsub fast <4 x float> %0, %1
+  %5 = fadd fast <4 x float> %2, %3
+  %interleaved.vec = shufflevector <4 x float> %4, <4 x float> %5, <8 x i32> <i32 0, i32 4, i32 1, i32 5, i32 2, i32 6, i32 3, i32 7>
+  ret <8 x float> %interleaved.vec
+}
