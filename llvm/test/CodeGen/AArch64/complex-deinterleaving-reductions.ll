@@ -262,4 +262,63 @@ for.end.loopexit:                                 ; preds = %for.body
   ret void
 }
 
+; A plain add reduction is not a complex reduction even though the reduction
+; PHI node is one of its operands. The value added to the accumulator must not
+; be dropped.
+define i32 @add_reduction_not_complex(ptr %a, ptr %b, ptr %c, ptr %out) {
+; CHECK-LABEL: add_reduction_not_complex:
+; CHECK:       // %bb.0: // %entry
+; CHECK-NEXT:    movi v0.2d, #0000000000000000
+; CHECK-NEXT:    mov x8, xzr
+; CHECK-NEXT:  .LBB4_1: // %loop
+; CHECK-NEXT:    // =>This Inner Loop Header: Depth=1
+; CHECK-NEXT:    movi v1.2d, #0000000000000000
+; CHECK-NEXT:    ldr q2, [x0, x8]
+; CHECK-NEXT:    ldr q3, [x1, x8]
+; CHECK-NEXT:    fcmla v1.4s, v2.4s, v3.4s, #0
+; CHECK-NEXT:    fcmla v1.4s, v2.4s, v3.4s, #90
+; CHECK-NEXT:    str q1, [x3, x8]
+; CHECK-NEXT:    add x8, x8, #16
+; CHECK-NEXT:    ldr q1, [x2]
+; CHECK-NEXT:    cmp x8, #1600
+; CHECK-NEXT:    add v0.4s, v0.4s, v1.4s
+; CHECK-NEXT:    b.ne .LBB4_1
+; CHECK-NEXT:  // %bb.2: // %exit
+; CHECK-NEXT:    addv s0, v0.4s
+; CHECK-NEXT:    fmov w0, s0
+; CHECK-NEXT:    ret
+entry:
+  br label %loop
+
+loop:
+  %iv = phi i64 [ 0, %entry ], [ %iv.next, %loop ]
+  %acc = phi <4 x i32> [ zeroinitializer, %entry ], [ %acc.next, %loop ]
+  %pa = getelementptr inbounds <4 x float>, ptr %a, i64 %iv
+  %pb = getelementptr inbounds <4 x float>, ptr %b, i64 %iv
+  %va = load <4 x float>, ptr %pa, align 16
+  %vb = load <4 x float>, ptr %pb, align 16
+  %a.real = shufflevector <4 x float> %va, <4 x float> poison, <2 x i32> <i32 0, i32 2>
+  %a.imag = shufflevector <4 x float> %va, <4 x float> poison, <2 x i32> <i32 1, i32 3>
+  %b.real = shufflevector <4 x float> %vb, <4 x float> poison, <2 x i32> <i32 0, i32 2>
+  %b.imag = shufflevector <4 x float> %vb, <4 x float> poison, <2 x i32> <i32 1, i32 3>
+  %0 = fmul fast <2 x float> %a.real, %b.real
+  %1 = fmul fast <2 x float> %a.imag, %b.imag
+  %2 = fmul fast <2 x float> %a.real, %b.imag
+  %3 = fmul fast <2 x float> %a.imag, %b.real
+  %real = fsub fast <2 x float> %0, %1
+  %imag = fadd fast <2 x float> %2, %3
+  %interleaved = shufflevector <2 x float> %real, <2 x float> %imag, <4 x i32> <i32 0, i32 2, i32 1, i32 3>
+  %po = getelementptr inbounds <4 x float>, ptr %out, i64 %iv
+  store <4 x float> %interleaved, ptr %po, align 16
+  %vc = load <4 x i32>, ptr %c, align 16
+  %acc.next = add <4 x i32> %acc, %vc
+  %iv.next = add nuw nsw i64 %iv, 1
+  %done = icmp eq i64 %iv.next, 100
+  br i1 %done, label %exit, label %loop
+
+exit:
+  %r = call i32 @llvm.vector.reduce.add.v4i32(<4 x i32> %acc.next)
+  ret i32 %r
+}
+
 declare double @llvm.vector.reduce.fadd.v2f64(double, <2 x double>)

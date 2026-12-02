@@ -1855,7 +1855,12 @@ void ComplexDeinterleavingGraph::identifyReductionNodes() {
     ImagPHI = nullptr;
     PHIsFound = false;
     auto Node = identifyNode(Real->getOperand(0), Real->getOperand(1));
-    if (Node && PHIsFound) {
+    // The node replaces the whole reduction operation, which is only the case
+    // for a dot product. E.g. for an add of the PHI node and another value, the
+    // node identified for the operands can be the PHI node itself, which does
+    // not include the other value.
+    if (Node && PHIsFound &&
+        Node->Operation == ComplexDeinterleavingOperation::CDot) {
       LLVM_DEBUG(
           dbgs() << "Identified single reduction starting from instruction: "
                  << *Real << "/" << *ReductionInfo[Real].second << "\n");
