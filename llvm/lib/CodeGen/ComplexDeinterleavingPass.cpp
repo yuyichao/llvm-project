@@ -188,9 +188,11 @@ public:
   ComplexDeinterleavingOperation Operation;
   ComplexValues Vals;
 
-  // This two members are required exclusively for generating
-  // ComplexDeinterleavingOperation::Symmetric operations.
+  // The opcode of a ComplexDeinterleavingOperation::Symmetric operation.
   unsigned Opcode;
+  // The fast math flags of a ComplexDeinterleavingOperation::Symmetric
+  // operation, or of a ComplexDeinterleavingOperation::CMulPartial operation
+  // without an accumulator.
   std::optional<FastMathFlags> Flags;
 
   ComplexDeinterleavingRotation Rotation =
@@ -417,9 +419,12 @@ private:
 
   /// Determine if sum of multiplications of complex numbers can be formed from
   /// \p RealMuls and \p ImagMuls. If \p Accumulator is not null, add the result
-  /// to it. Return nullptr if it is not possible to construct a complex number.
+  /// to it. \p Flags are the fast math flags of the multiplications and
+  /// additions. Return nullptr if it is not possible to construct a complex
+  /// number.
   CompositeNode *identifyMultiplications(SmallVectorImpl<Product> &RealMuls,
                                          SmallVectorImpl<Product> &ImagMuls,
+                                         std::optional<FastMathFlags> Flags,
                                          CompositeNode *Accumulator);
 
   /// Go through pairs of multiplication (one Real and one Imag) and find all
@@ -726,6 +731,8 @@ ComplexDeinterleavingGraph::identifyNodeWithImplicitAdd(
   CompositeNode *Node = prepareCompositeNode(
       ComplexDeinterleavingOperation::CMulPartial, Real, Imag);
   Node->Rotation = Rotation;
+  if (isa<FPMathOperator>(Real))
+    Node->Flags = Real->getFastMathFlags() & Imag->getFastMathFlags();
   Node->addOperand(CommonNode);
   Node->addOperand(UncommonNode);
   return submitCompositeNode(Node);
@@ -1360,7 +1367,7 @@ ComplexDeinterleavingGraph::identifyReassocNodes(Instruction *Real,
     // If there are multiplicands, extract positive addend and use it as an
     // accumulator
     FinalNode = extractPositiveAddend(RealAddends, ImagAddends);
-    FinalNode = identifyMultiplications(RealMuls, ImagMuls, FinalNode);
+    FinalNode = identifyMultiplications(RealMuls, ImagMuls, Flags, FinalNode);
     if (!FinalNode)
       return nullptr;
   }
@@ -1434,7 +1441,7 @@ bool ComplexDeinterleavingGraph::collectPartialMuls(
 ComplexDeinterleavingGraph::CompositeNode *
 ComplexDeinterleavingGraph::identifyMultiplications(
     SmallVectorImpl<Product> &RealMuls, SmallVectorImpl<Product> &ImagMuls,
-    CompositeNode *Accumulator = nullptr) {
+    std::optional<FastMathFlags> Flags, CompositeNode *Accumulator = nullptr) {
   if (RealMuls.size() != ImagMuls.size())
     return nullptr;
 
@@ -1554,6 +1561,8 @@ ComplexDeinterleavingGraph::identifyMultiplications(
     NodeMul->addOperand(NodeB);
     if (Result)
       NodeMul->addOperand(Result);
+    else
+      NodeMul->Flags = Flags;
     submitCompositeNode(NodeMul);
     Result = NodeMul;
     ProcessedReal[PMI.RealIdx] = true;
@@ -2355,10 +2364,19 @@ Value *ComplexDeinterleavingGraph::replaceNode(IRBuilderBase &Builder,
     if (Node->Operation == ComplexDeinterleavingOperation::Symmetric)
       ReplacementNode = replaceSymmetricNode(Builder, Node->Opcode, Node->Flags,
                                              Input0, Input1);
-    else
+    else {
+      // Without an accumulator, the target needs to know if the sign of a zero
+      // result is significant.
+      IRBuilderBase::FastMathFlagGuard FMFGuard(Builder);
+      if (!Accumulator && Node->Flags) {
+        FastMathFlags FMF;
+        FMF.setNoSignedZeros(Node->Flags->noSignedZeros());
+        Builder.setFastMathFlags(FMF);
+      }
       ReplacementNode = TL->createComplexDeinterleavingIR(
           Builder, Node->Operation, Node->Rotation, Input0, Input1,
           Accumulator);
+    }
     break;
   }
   case ComplexDeinterleavingOperation::Deinterleave:
