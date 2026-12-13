@@ -38,12 +38,12 @@ public:
   ///
   /// \return Returns a reference to the unknown SPIR-V extension name from the
   /// list if present, or an empty StringRef on success.
-  static StringRef checkExtensions(ArrayRef<std::string> ExtNames,
-                                   ExtensionSet &AllowedExtensions);
+  LLVM_ABI static StringRef checkExtensions(ArrayRef<std::string> ExtNames,
+                                            ExtensionSet &AllowedExtensions);
 
   /// Returns the list of extensions that are valid for a particular
   /// target environment (i.e., OpenCL or Vulkan).
-  static ExtensionSet getValidExtensions(const Triple &TT);
+  LLVM_ABI static ExtensionSet getValidExtensions(const Triple &TT);
 
 private:
   static ExtensionSet DisabledExtensions;

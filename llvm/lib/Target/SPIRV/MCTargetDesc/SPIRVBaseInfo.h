@@ -260,7 +260,7 @@ using EnvironmentList = SmallVector<SPIRV::Environment::Environment, 8>;
 
 using ExtensionSet = DenseSet<SPIRV::Extension::Extension>;
 
-std::string
+LLVM_ABI std::string
 getSymbolicOperandMnemonic(SPIRV::OperandCategory::OperandCategory Category,
                            int32_t Value);
 VersionTuple
